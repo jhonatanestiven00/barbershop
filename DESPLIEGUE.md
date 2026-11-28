@@ -8,7 +8,7 @@ Arquitectura: **Nginx** (frontend compilado + proxy) → **Gunicorn/Django** →
 
 1. Hacer commit y push de los dos repositorios con los cambios de producción:
    - backend: `https://github.com/jhonatanestiven00/barbershop`
-   - frontend: `https://github.com/santiagolopez15/barbershop-app`
+   - frontend: `https://github.com/jhonatanestiven00/barbershop_front`
 2. En el panel del proveedor, comprobar que el **DNS** de `barberiacali.com` (registro A) apunta a `178.219.0.83`. Sin esto solo funciona por IP.
 
 ## 1. Entrar al servidor y asegurarlo
@@ -43,7 +43,7 @@ docker compose version
 ```bash
 sudo mkdir -p /opt/barberia && sudo chown $USER /opt/barberia && cd /opt/barberia
 git clone https://github.com/jhonatanestiven00/barbershop.git
-git clone https://github.com/santiagolopez15/barbershop-app.git
+git clone https://github.com/jhonatanestiven00/barbershop_front.git barbershop-app
 ```
 
 ## 4. Configurar
