@@ -104,13 +104,34 @@ def _full_name(user) -> str:
     return user.get_full_name() or user.first_name or user.email or user.username
 
 
-def _rows(d, *, cliente=False, precio=True, fecha_label='Fecha', hora_label='Hora'):
+def _contact(user, who):
+    """
+    Datos de contacto de la otra parte de la cita (teléfono y correo), solo si existen
+    y si `EMAIL_SHARE_CONTACT` lo permite. Se comparten únicamente entre el cliente y el
+    barbero de una misma cita, que es la finalidad para la que se registraron.
+    """
+    if not getattr(settings, 'EMAIL_SHARE_CONTACT', True):
+        return []
+    rows = []
+    if user.phone:
+        rows.append((f'Teléfono {who}', user.phone))
+    if user.email:
+        rows.append((f'Correo {who}', user.email))
+    return rows
+
+
+def _contact_text(rows) -> str:
+    return ''.join(f"  {label}: {value}\n" for label, value in rows)
+
+
+def _rows(d, *, cliente=False, precio=True, fecha_label='Fecha', hora_label='Hora', extra=()):
     """Filas del recuadro de detalle. El barbero ve al cliente; el cliente ve al barbero."""
     rows = [('Servicio', d['servicio'])]
     rows.append(('Cliente', d['cliente_nombre']) if cliente else ('Barbero', d['barbero']))
     rows += [(fecha_label, d['fecha']), (hora_label, d['hora'])]
     if precio:
         rows.append(('Precio', d['precio']))
+    rows.extend(extra)
     return rows
 
 
@@ -125,14 +146,15 @@ def send_appointment_confirmation_email(appointment) -> bool:
         f"  Barbero: {d['barbero']}\n"
         f"  Fecha: {d['fecha']}\n"
         f"  Hora: {d['hora']}\n"
-        f"  Precio: {d['precio']}\n\n"
+        f"  Precio: {d['precio']}\n"
+        f"{_contact_text(_contact(appointment.barber, 'del barbero'))}\n"
         f"Te recomendamos llegar unos minutos antes de tu cita.\n\n"
         f"— Barbería Cali"
     )
     html = _html(
         kind='ok', badge='Cita confirmada', title='¡Tu cita está confirmada!',
         greeting=f"Hola {d['cliente']},", intro='Te esperamos. Estos son los detalles de tu cita:',
-        rows=_rows(d), note='Te recomendamos llegar unos minutos antes de tu cita.',
+        rows=_rows(d, extra=_contact(appointment.barber, 'del barbero')), note='Te recomendamos llegar unos minutos antes de tu cita.',
         cta_label='Ver mis citas', cta_path='/agendar')
     return _send(appointment.client.email, 'Tu cita en Barbería Cali está confirmada', text, html,
                  'confirmación', appointment.id)
@@ -176,14 +198,16 @@ def send_appointment_rescheduled_email(appointment, previous_start) -> bool:
         f"  Servicio: {d['servicio']}\n"
         f"  Barbero: {d['barbero']}\n"
         f"  Nueva fecha: {d['fecha']}\n"
-        f"  Nueva hora: {d['hora']}\n\n"
+        f"  Nueva hora: {d['hora']}\n"
+        f"{_contact_text(_contact(appointment.barber, 'del barbero'))}\n"
         f"Horario anterior: {anterior}.\n\n"
         f"— Barbería Cali"
     )
     html = _html(
         kind='cambio', badge='Cita reprogramada', title='Tu cita cambió de horario',
         greeting=f"Hola {d['cliente']},", intro='Estos son los nuevos detalles de tu cita:',
-        rows=_rows(d, precio=False, fecha_label='Nueva fecha', hora_label='Nueva hora'),
+        rows=_rows(d, precio=False, fecha_label='Nueva fecha', hora_label='Nueva hora',
+                   extra=_contact(appointment.barber, 'del barbero')),
         note=f'Horario anterior: {anterior}.', cta_label='Ver mis citas', cta_path='/agendar')
     return _send(appointment.client.email, 'Tu cita en Barbería Cali fue reprogramada', text, html,
                  'reprogramación', appointment.id)
@@ -198,7 +222,8 @@ def send_appointment_reminder_email(appointment) -> bool:
         f"  Servicio: {d['servicio']}\n"
         f"  Barbero: {d['barbero']}\n"
         f"  Fecha: {d['fecha']}\n"
-        f"  Hora: {d['hora']}\n\n"
+        f"  Hora: {d['hora']}\n"
+        f"{_contact_text(_contact(appointment.barber, 'del barbero'))}\n"
         f"Si no puedes asistir, cancélala desde la aplicación para liberar el horario.\n\n"
         f"— Barbería Cali"
     )
@@ -206,7 +231,7 @@ def send_appointment_reminder_email(appointment) -> bool:
         kind='cambio', badge='Recordatorio', title='Tu cita es muy pronto',
         greeting=f"Hola {d['cliente']},",
         intro=f'Te recordamos que tienes una cita en las próximas {REMINDER_HOURS_BEFORE} horas:',
-        rows=_rows(d, precio=False),
+        rows=_rows(d, precio=False, extra=_contact(appointment.barber, 'del barbero')),
         note='Si no puedes asistir, cancélala desde la aplicación para liberar el horario.',
         cta_label='Gestionar mi cita', cta_path='/agendar')
     return _send(appointment.client.email, 'Recordatorio: tu cita en Barbería Cali', text, html,
@@ -229,13 +254,14 @@ def send_barber_new_appointment_email(appointment) -> bool:
         f"{d['cliente_nombre']} agendó una cita contigo:\n\n"
         f"  Servicio: {d['servicio']}\n"
         f"  Fecha: {d['fecha']}\n"
-        f"  Hora: {d['hora']}\n\n"
+        f"  Hora: {d['hora']}\n"
+        f"{_contact_text(_contact(appointment.client, 'del cliente'))}\n"
         f"— Barbería Cali"
     )
     html = _html(
         kind='ok', badge='Nueva cita', title='Tienes una nueva cita',
         greeting=f"Hola {d['saludo']},", intro=f"{d['cliente_nombre']} agendó una cita contigo:",
-        rows=_rows(d, cliente=True, precio=False), cta_label='Ver mi agenda', cta_path='/panel-barbero')
+        rows=_rows(d, cliente=True, precio=False, extra=_contact(appointment.client, 'del cliente')), cta_label='Ver mi agenda', cta_path='/panel-barbero')
     return _send(appointment.barber.email, 'Nueva cita agendada en Barbería Cali', text, html,
                  'nueva cita (barbero)', appointment.id)
 
@@ -250,14 +276,16 @@ def send_barber_rescheduled_email(appointment, previous_start) -> bool:
         f"{d['cliente_nombre']} reprogramó su cita contigo:\n\n"
         f"  Servicio: {d['servicio']}\n"
         f"  Nueva fecha: {d['fecha']}\n"
-        f"  Nueva hora: {d['hora']}\n\n"
+        f"  Nueva hora: {d['hora']}\n"
+        f"{_contact_text(_contact(appointment.client, 'del cliente'))}\n"
         f"Horario anterior: {anterior}.\n\n"
         f"— Barbería Cali"
     )
     html = _html(
         kind='cambio', badge='Cita reprogramada', title='Una cita cambió de horario',
         greeting=f"Hola {d['saludo']},", intro=f"{d['cliente_nombre']} reprogramó su cita contigo:",
-        rows=_rows(d, cliente=True, precio=False, fecha_label='Nueva fecha', hora_label='Nueva hora'),
+        rows=_rows(d, cliente=True, precio=False, fecha_label='Nueva fecha', hora_label='Nueva hora',
+                   extra=_contact(appointment.client, 'del cliente')),
         note=f'Horario anterior: {anterior}.', cta_label='Ver mi agenda', cta_path='/panel-barbero')
     return _send(appointment.barber.email, 'Una cita fue reprogramada en Barbería Cali', text, html,
                  'reprogramación (barbero)', appointment.id)

@@ -222,3 +222,46 @@ class TestEmailDesign:
         mail.outbox.clear()
         barber_api.patch(f'/api/appointments/{appt.id}/status/', {'status': 'cancelled_barber'}, format='json')
         assert all(m.to != [barber_user.email] for m in mail.outbox)
+
+
+# ---------------------------------------------------------------- datos de contacto en los correos
+@pytest.mark.django_db
+class TestContactDetailsInEmails:
+    def test_client_email_includes_barber_contact(self, client_api, client_user, barber_user, service, settings):
+        from tests.conftest import future_slot
+        from tests.test_appointments import payload
+        mail.outbox.clear()
+        response = client_api.post('/api/appointments/', payload(barber_user, service, future_slot()), format='json')
+        assert response.status_code == 201
+        to_client = next(m for m in mail.outbox if m.to == [client_user.email])
+        html = to_client.alternatives[0][0]
+        for text in (barber_user.phone, barber_user.email):
+            assert text in to_client.body and text in html
+
+    def test_barber_email_includes_client_contact(self, client_api, client_user, barber_user, service):
+        from tests.conftest import future_slot
+        from tests.test_appointments import payload
+        mail.outbox.clear()
+        client_api.post('/api/appointments/', payload(barber_user, service, future_slot()), format='json')
+        to_barber = next(m for m in mail.outbox if m.to == [barber_user.email])
+        html = to_barber.alternatives[0][0]
+        for text in (client_user.phone, client_user.email):
+            assert text in to_barber.body and text in html
+
+    def test_contact_can_be_disabled(self, client_api, client_user, barber_user, service, settings):
+        from tests.conftest import future_slot
+        from tests.test_appointments import payload
+        settings.EMAIL_SHARE_CONTACT = False
+        mail.outbox.clear()
+        client_api.post('/api/appointments/', payload(barber_user, service, future_slot()), format='json')
+        to_client = next(m for m in mail.outbox if m.to == [client_user.email])
+        assert barber_user.phone not in to_client.body and 'Teléfono del barbero' not in to_client.alternatives[0][0]
+
+    def test_missing_phone_is_omitted(self, client_api, client_user, barber_user, service):
+        from tests.conftest import future_slot
+        from tests.test_appointments import payload
+        type(barber_user).objects.filter(pk=barber_user.pk).update(phone=None)
+        mail.outbox.clear()
+        client_api.post('/api/appointments/', payload(barber_user, service, future_slot()), format='json')
+        to_client = next(m for m in mail.outbox if m.to == [client_user.email])
+        assert 'Teléfono del barbero' not in to_client.body and 'Correo del barbero' in to_client.body

@@ -136,6 +136,9 @@ EMAIL_PORT = env.int('EMAIL_PORT', default=587)
 EMAIL_USE_TLS = env.bool('EMAIL_USE_TLS', default=True)
 # Dirección pública del sitio: se usa para los botones de los correos.
 SITE_URL = env('SITE_URL', default='http://localhost:5173')
+# Si es True, los correos de una cita incluyen el teléfono y el correo de la otra parte
+# (cliente y barbero) para que puedan coordinarse. Con False se omiten.
+EMAIL_SHARE_CONTACT = env.bool('EMAIL_SHARE_CONTACT', default=True)
 
 DEFAULT_FROM_EMAIL = env(
     'DEFAULT_FROM_EMAIL',
