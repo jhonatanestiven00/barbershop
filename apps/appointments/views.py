@@ -25,6 +25,9 @@ from apps.appointments.notifications import (
     send_appointment_cancellation_email,
     send_appointment_confirmation_email,
     send_appointment_rescheduled_email,
+    send_barber_cancellation_email,
+    send_barber_new_appointment_email,
+    send_barber_rescheduled_email,
 )
 from drf_spectacular.utils import extend_schema_view, extend_schema, OpenApiParameter, inline_serializer
 from rest_framework import serializers as drf_serializers
@@ -72,6 +75,7 @@ class AppointmentViewSet(viewsets.ModelViewSet):
         # El correo se envía después de confirmar la transacción, para no
         # mantener los bloqueos mientras se habla con el servidor de correo.
         send_appointment_confirmation_email(appointment)
+        send_barber_new_appointment_email(appointment)
         headers = self.get_success_headers(serializer.data)
         return response.Response(serializer.data, status=status.HTTP_201_CREATED, headers=headers)
 
@@ -235,6 +239,7 @@ class ClientCancelAppointmentView(views.APIView):
         appointment.status = 'cancelled_client'
         appointment.save(update_fields=['status', 'updated_at'])
         send_appointment_cancellation_email(appointment)
+        send_barber_cancellation_email(appointment)
         return response.Response(AppointmentSerializer(appointment, context={'request': request}).data)
 
 
@@ -292,6 +297,7 @@ class ClientRescheduleAppointmentView(views.APIView):
             serializer.is_valid(raise_exception=True)
             appointment = serializer.save(reminder_sent_at=None)
         send_appointment_rescheduled_email(appointment, previous_start)
+        send_barber_rescheduled_email(appointment, previous_start)
         return response.Response(AppointmentSerializer(appointment, context={'request': request}).data)
 
 

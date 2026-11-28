@@ -124,3 +124,34 @@ class TestStaleToken:
         api_client.credentials(HTTP_AUTHORIZATION='Bearer token.invalido.x')
         response = api_client.post('/api/accounts/register/', REGISTER, format='json')
         assert response.status_code == 201
+
+
+@pytest.mark.django_db
+class TestRegistrationRoleAndWelcomeEmail:
+    DATA = {'email': 'nuevo@test.com', 'first_name': 'Nuevo', 'last_name': 'Cliente', 'phone': '3150000001',
+            'password': 'Prueba2026!', 'password2': 'Prueba2026!'}
+
+    @pytest.mark.parametrize('role', ['barber', 'admin', 'superuser'])
+    def test_public_registration_cannot_assign_privileged_roles(self, api_client, role):
+        response = api_client.post('/api/accounts/register/', {**self.DATA, 'role': role}, format='json')
+        assert response.status_code == 400
+        assert not User.objects.filter(email='nuevo@test.com').exists()
+
+    def test_welcome_email_is_sent_on_registration(self, api_client):
+        from django.core import mail
+        mail.outbox.clear()
+        response = api_client.post('/api/accounts/register/', self.DATA, format='json')
+        assert response.status_code == 201
+        assert User.objects.get(email='nuevo@test.com').role == 'client'
+        assert len(mail.outbox) == 1
+        sent = mail.outbox[0]
+        assert sent.to == ['nuevo@test.com'] and 'bienvenido' in sent.subject.lower()
+        assert 'BARBER SHOP' in sent.alternatives[0][0]
+
+    def test_registration_survives_email_failure(self, api_client, monkeypatch):
+        def boom(*args, **kwargs):
+            raise OSError('SMTP caído')
+        monkeypatch.setattr('apps.appointments.notifications.EmailMultiAlternatives', boom)
+        response = api_client.post('/api/accounts/register/', self.DATA, format='json')
+        assert response.status_code == 201
+        assert User.objects.filter(email='nuevo@test.com').exists()

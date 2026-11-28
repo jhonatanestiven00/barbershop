@@ -233,9 +233,15 @@ class TestConfirmationEmail:
         response = client_api.post(
             '/api/appointments/', payload(barber_user, service, future_slot()), format='json')
         assert response.status_code == 201
-        assert len(mail.outbox) == 1
-        assert mail.outbox[0].to == [client_user.email]
-        assert service.name in mail.outbox[0].body
+        to_client = [m for m in mail.outbox if m.to == [client_user.email]]
+        to_barber = [m for m in mail.outbox if m.to == [barber_user.email]]
+        assert len(to_client) == 1 and len(to_barber) == 1
+        assert service.name in to_client[0].body
+        # versión HTML con la identidad de la aplicación
+        html = to_client[0].alternatives[0][0]
+        assert 'BARBER SHOP' in html and service.name in html
+        assert 'nueva cita' in to_barber[0].subject.lower()
+        assert client_user.first_name in to_barber[0].body
 
     def test_email_failure_does_not_break_booking(self, client_api, barber_user, service,
                                                   settings, monkeypatch):
@@ -244,7 +250,7 @@ class TestConfirmationEmail:
         def boom(*args, **kwargs):
             raise RuntimeError('smtp caído')
 
-        monkeypatch.setattr('apps.appointments.notifications.send_mail', boom)
+        monkeypatch.setattr('apps.appointments.notifications.EmailMultiAlternatives', boom)
         response = client_api.post(
             '/api/appointments/', payload(barber_user, service, future_slot()), format='json')
         assert response.status_code == 201
@@ -394,7 +400,9 @@ class TestClientReschedule:
         assert appt.status == 'scheduled'
         assert appt.reminder_sent_at is None
         assert Appointment.objects.count() == 1
-        assert len(mail.outbox) == 1 and 'reprogramada' in mail.outbox[0].subject
+        assert len(mail.outbox) == 2
+        assert all('reprogramada' in m.subject for m in mail.outbox)
+        assert {tuple(m.to) for m in mail.outbox} == {(appt.client.email,), (appt.barber.email,)}
 
     def test_same_day_slot_does_not_conflict_with_itself(self, client_api, make_appointment):
         appt = make_appointment(start=future_slot(days=3, hour=10))

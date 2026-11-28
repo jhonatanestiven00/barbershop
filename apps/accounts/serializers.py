@@ -35,9 +35,10 @@ class RegisterSerializer(serializers.ModelSerializer):
         if attrs['password'] != attrs['password2']:
             raise serializers.ValidationError({'password': 'Las contraseñas no coinciden.'})
 
-        # Solo superusuario puede crear admins o superusuarios
+        # Solo un superusuario puede crear barberos, admins o superusuarios;
+        # el registro público siempre crea clientes.
         request = self.context.get('request')
-        restricted_roles = [User.Role.ADMIN, User.Role.SUPERUSER]
+        restricted_roles = [User.Role.ADMIN, User.Role.SUPERUSER, User.Role.BARBER]
         if attrs.get('role') in restricted_roles:
             if not request or not request.user.is_authenticated or not request.user.is_superuser_role:
                 raise serializers.ValidationError(

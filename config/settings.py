@@ -134,6 +134,9 @@ EMAIL_BACKEND = env('EMAIL_BACKEND', default=_default_email_backend)
 EMAIL_HOST = env('EMAIL_HOST', default='smtp.gmail.com')
 EMAIL_PORT = env.int('EMAIL_PORT', default=587)
 EMAIL_USE_TLS = env.bool('EMAIL_USE_TLS', default=True)
+# Dirección pública del sitio: se usa para los botones de los correos.
+SITE_URL = env('SITE_URL', default='http://localhost:5173')
+
 DEFAULT_FROM_EMAIL = env(
     'DEFAULT_FROM_EMAIL',
     default='Barbería Cali <no-reply@barberiacali.com>',

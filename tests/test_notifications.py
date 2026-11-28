@@ -33,11 +33,13 @@ class TestCancellationEmail:
         response = client_api.post(f'/api/appointments/{appt.id}/cancel/')
 
         assert response.status_code == 200
-        assert len(mail.outbox) == 1
-        sent = mail.outbox[0]
-        assert sent.to == [client_user.email]
+        assert len(mail.outbox) == 2
+        sent = next(m for m in mail.outbox if m.to == [client_user.email])
         assert 'cancelada' in sent.subject.lower()
         assert appt.service.name in sent.body
+        # el barbero también se entera de que el cliente canceló
+        to_barber = next(m for m in mail.outbox if m.to == [appt.barber.email])
+        assert 'canceló' in to_barber.subject.lower()
 
     def test_barber_cancel_sends_email_saying_barber_cancelled(self, barber_api, client_user, make_appointment):
         appt = make_appointment()
@@ -79,12 +81,13 @@ class TestCancellationEmail:
         response = client_api.post(f'/api/appointments/{appt.id}/cancel/')
 
         assert response.status_code == 200
-        assert mail.outbox == []
+        # sin correo del cliente no se le escribe a nadie más que al barbero
+        assert all(m.to == [appt.barber.email] for m in mail.outbox)
 
     def test_email_failure_does_not_block_cancellation(self, client_api, make_appointment):
         appt = make_appointment()
 
-        with mock.patch('apps.appointments.notifications.send_mail', side_effect=OSError('SMTP caído')):
+        with mock.patch('apps.appointments.notifications.EmailMultiAlternatives', side_effect=OSError('SMTP caído')):
             response = client_api.post(f'/api/appointments/{appt.id}/cancel/')
 
         assert response.status_code == 200
@@ -108,6 +111,7 @@ class TestReminderEmail:
         assert email.to == [client_user.email]
         assert 'recordatorio' in email.subject.lower()
         assert appt.service.name in email.body
+        assert 'BARBER SHOP' in email.alternatives[0][0]  # el recordatorio también usa el diseño de la app
         appt.refresh_from_db()
         assert appt.reminder_sent_at is not None
 
@@ -169,7 +173,7 @@ class TestReminderEmail:
         _booked_days_ago(appt)
         mail.outbox.clear()
 
-        with mock.patch('apps.appointments.notifications.send_mail', side_effect=OSError('SMTP caído')):
+        with mock.patch('apps.appointments.notifications.EmailMultiAlternatives', side_effect=OSError('SMTP caído')):
             assert send_due_reminders() == 0
         appt.refresh_from_db()
         assert appt.reminder_sent_at is None
@@ -187,3 +191,34 @@ class TestReminderEmail:
 
         assert len(mail.outbox) == 1
         assert '1' in out.getvalue()
+
+
+# ---------------------------------------------------------------- correo HTML y aviso al barbero
+@pytest.mark.django_db
+class TestEmailDesign:
+    def test_every_email_has_text_and_html_versions(self, client_api, make_appointment, settings):
+        settings.SITE_URL = 'https://ejemplo.test'
+        appt = make_appointment()
+        mail.outbox.clear()
+        client_api.post(f'/api/appointments/{appt.id}/cancel/')
+        for m in mail.outbox:
+            assert m.body.strip()
+            html, mimetype = m.alternatives[0]
+            assert mimetype == 'text/html' and 'BARBER SHOP' in html
+            assert appt.service.name in html
+            assert 'https://ejemplo.test/' in html
+
+    def test_barber_without_email_does_not_break(self, client_api, barber_user, make_appointment):
+        barber_user.email = None
+        barber_user.save()
+        appt = make_appointment()
+        mail.outbox.clear()
+        response = client_api.post(f'/api/appointments/{appt.id}/cancel/')
+        assert response.status_code == 200
+        assert len(mail.outbox) == 1  # solo el del cliente
+
+    def test_barber_is_not_notified_of_own_cancellation(self, barber_api, make_appointment, barber_user):
+        appt = make_appointment()
+        mail.outbox.clear()
+        barber_api.patch(f'/api/appointments/{appt.id}/status/', {'status': 'cancelled_barber'}, format='json')
+        assert all(m.to != [barber_user.email] for m in mail.outbox)

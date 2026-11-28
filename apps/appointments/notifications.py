@@ -6,14 +6,20 @@ Mismo principio de diseño que el resto del proyecto: el envío es un efecto
 secundario simple y determinista (nada de IA aquí), y una falla al enviar
 el correo NUNCA debe tumbar la creación de la cita — el agendamiento ya
 quedó guardado en la base de datos antes de que esto se ejecute.
+
+Cada correo se envía en dos versiones (texto simple y HTML con la identidad
+visual de la aplicación), para que se lea bien en cualquier cliente de correo.
+El cliente recibe la confirmación, el cambio, la cancelación y el recordatorio;
+el barbero recibe un aviso cuando se le agenda, reprograma o cancela una cita.
 """
 
 import logging
 from datetime import timedelta
 
 from django.conf import settings
-from django.core.mail import send_mail
+from django.core.mail import EmailMultiAlternatives
 from django.db.models import F
+from django.template.loader import render_to_string
 from django.utils import timezone
 
 from apps.appointments.date_utils import format_date_es
@@ -24,29 +30,60 @@ logger = logging.getLogger(__name__)
 # HU-07: el recordatorio se envía cuando faltan 24 horas o menos para la cita.
 REMINDER_HOURS_BEFORE = 24
 
+# Colores de la insignia, tomados de la paleta de la aplicación.
+BADGES = {
+    'ok': ('#e5f2e8', '#1f6b2e'),        # confirmada / nueva
+    'cambio': ('#f6ecd9', '#85601a'),    # reprogramada / recordatorio
+    'cancelada': ('#f7e4e4', '#9b2b2b'),  # cancelada
+}
 
-def _deliver(appointment, subject, message, label) -> bool:
+
+def _cta_url(path):
+    base = (getattr(settings, 'SITE_URL', '') or '').rstrip('/')
+    return f'{base}{path}' if base else ''
+
+
+def _send(to_email, subject, text, html, label, appointment_id) -> bool:
     """
-    Envía un correo al cliente de la cita. Devuelve True/False según si se
-    pudo enviar, pero nunca lanza una excepción hacia quien la llama.
+    Envía un correo (texto + HTML). Devuelve True/False según si se pudo
+    enviar, pero nunca lanza una excepción hacia quien la llama.
     """
-    client = appointment.client
-    if not client.email:
-        # Hay clientes que se registran solo con teléfono; no es un error.
+    if not to_email:
+        # Hay usuarios que se registran solo con teléfono; no es un error.
         return False
-
     try:
-        send_mail(
+        msg = EmailMultiAlternatives(
             subject=subject,
-            message=message,
+            body=text,
             from_email=settings.DEFAULT_FROM_EMAIL,
-            recipient_list=[client.email],
-            fail_silently=False,
+            to=[to_email],
         )
+        if html:
+            msg.attach_alternative(html, 'text/html')
+        msg.send(fail_silently=False)
         return True
     except Exception:
-        logger.exception('No se pudo enviar el correo de %s de la cita %s', label, appointment.id)
+        logger.exception('No se pudo enviar el correo de %s de la cita %s', label, appointment_id)
         return False
+
+
+def _html(*, kind, badge, title, greeting, intro, rows, note='', cta_label='', cta_path=''):
+    """Renderiza la plantilla HTML común de los correos."""
+    bg, fg = BADGES[kind]
+    return render_to_string('appointments/email.html', {
+        'badge': badge, 'badge_bg': bg, 'badge_fg': fg,
+        'title': title, 'preheader': intro, 'greeting': greeting, 'intro': intro,
+        'rows': rows, 'note': note,
+        'cta_label': cta_label, 'cta_url': _cta_url(cta_path) if cta_path else '',
+    })
+
+
+def _money(value) -> str:
+    """Pesos colombianos con punto de miles: 25000 -> $25.000."""
+    try:
+        return '$' + f'{int(value):,}'.replace(',', '.')
+    except (TypeError, ValueError):
+        return f'${value}'
 
 
 def _details(appointment) -> dict:
@@ -59,25 +96,46 @@ def _details(appointment) -> dict:
         'barbero': appointment.barber.get_full_name() or appointment.barber.username,
         'fecha': format_date_es(local_start, '%A %d de %B de %Y').capitalize(),
         'hora': local_start.strftime('%H:%M'),
-        'precio': appointment.service.price,
+        'precio': _money(appointment.service.price),
     }
 
 
+def _full_name(user) -> str:
+    return user.get_full_name() or user.first_name or user.email or user.username
+
+
+def _rows(d, *, cliente=False, precio=True, fecha_label='Fecha', hora_label='Hora'):
+    """Filas del recuadro de detalle. El barbero ve al cliente; el cliente ve al barbero."""
+    rows = [('Servicio', d['servicio'])]
+    rows.append(('Cliente', d['cliente_nombre']) if cliente else ('Barbero', d['barbero']))
+    rows += [(fecha_label, d['fecha']), (hora_label, d['hora'])]
+    if precio:
+        rows.append(('Precio', d['precio']))
+    return rows
+
+
+# ---------------------------------------------------------------- cliente
 def send_appointment_confirmation_email(appointment) -> bool:
     """Confirma al cliente su cita recién agendada."""
     d = _details(appointment)
-    message = (
+    text = (
         f"Hola {d['cliente']},\n\n"
         f"Tu cita quedó agendada con estos detalles:\n\n"
         f"  Servicio: {d['servicio']}\n"
         f"  Barbero: {d['barbero']}\n"
         f"  Fecha: {d['fecha']}\n"
         f"  Hora: {d['hora']}\n"
-        f"  Precio: ${d['precio']}\n\n"
+        f"  Precio: {d['precio']}\n\n"
         f"Te recomendamos llegar unos minutos antes de tu cita.\n\n"
         f"— Barbería Cali"
     )
-    return _deliver(appointment, 'Tu cita en Barbería Cali está confirmada', message, 'confirmación')
+    html = _html(
+        kind='ok', badge='Cita confirmada', title='¡Tu cita está confirmada!',
+        greeting=f"Hola {d['cliente']},", intro='Te esperamos. Estos son los detalles de tu cita:',
+        rows=_rows(d), note='Te recomendamos llegar unos minutos antes de tu cita.',
+        cta_label='Ver mis citas', cta_path='/agendar')
+    return _send(appointment.client.email, 'Tu cita en Barbería Cali está confirmada', text, html,
+                 'confirmación', appointment.id)
 
 
 def send_appointment_cancellation_email(appointment) -> bool:
@@ -90,7 +148,7 @@ def send_appointment_cancellation_email(appointment) -> bool:
         )
     else:
         motivo = "Confirmamos que cancelaste tu cita. Cuando quieras puedes agendar una nueva."
-    message = (
+    text = (
         f"Hola {d['cliente']},\n\n"
         f"{motivo}\n\n"
         f"  Servicio: {d['servicio']}\n"
@@ -99,30 +157,42 @@ def send_appointment_cancellation_email(appointment) -> bool:
         f"  Hora: {d['hora']}\n\n"
         f"— Barbería Cali"
     )
-    return _deliver(appointment, 'Tu cita en Barbería Cali fue cancelada', message, 'cancelación')
+    html = _html(
+        kind='cancelada', badge='Cita cancelada', title='Tu cita fue cancelada',
+        greeting=f"Hola {d['cliente']},", intro=motivo,
+        rows=_rows(d, precio=False), cta_label='Agendar una nueva cita', cta_path='/agendar')
+    return _send(appointment.client.email, 'Tu cita en Barbería Cali fue cancelada', text, html,
+                 'cancelación', appointment.id)
 
 
 def send_appointment_rescheduled_email(appointment, previous_start) -> bool:
     """Avisa al cliente que su cita cambió de fecha u hora (HU-04)."""
     d = _details(appointment)
     antes = timezone.localtime(previous_start)
-    message = (
+    anterior = f"{format_date_es(antes, '%A %d de %B de %Y').capitalize()} a las {antes.strftime('%H:%M')}"
+    text = (
         f"Hola {d['cliente']},\n\n"
         f"Tu cita fue reprogramada. Estos son los nuevos detalles:\n\n"
         f"  Servicio: {d['servicio']}\n"
         f"  Barbero: {d['barbero']}\n"
         f"  Nueva fecha: {d['fecha']}\n"
         f"  Nueva hora: {d['hora']}\n\n"
-        f"Horario anterior: {format_date_es(antes, '%A %d de %B de %Y').capitalize()} a las {antes.strftime('%H:%M')}.\n\n"
+        f"Horario anterior: {anterior}.\n\n"
         f"— Barbería Cali"
     )
-    return _deliver(appointment, 'Tu cita en Barbería Cali fue reprogramada', message, 'reprogramación')
+    html = _html(
+        kind='cambio', badge='Cita reprogramada', title='Tu cita cambió de horario',
+        greeting=f"Hola {d['cliente']},", intro='Estos son los nuevos detalles de tu cita:',
+        rows=_rows(d, precio=False, fecha_label='Nueva fecha', hora_label='Nueva hora'),
+        note=f'Horario anterior: {anterior}.', cta_label='Ver mis citas', cta_path='/agendar')
+    return _send(appointment.client.email, 'Tu cita en Barbería Cali fue reprogramada', text, html,
+                 'reprogramación', appointment.id)
 
 
 def send_appointment_reminder_email(appointment) -> bool:
     """Recuerda al cliente que su cita es dentro de las próximas 24 horas."""
     d = _details(appointment)
-    message = (
+    text = (
         f"Hola {d['cliente']},\n\n"
         f"Te recordamos que tienes una cita en las próximas {REMINDER_HOURS_BEFORE} horas:\n\n"
         f"  Servicio: {d['servicio']}\n"
@@ -132,9 +202,87 @@ def send_appointment_reminder_email(appointment) -> bool:
         f"Si no puedes asistir, cancélala desde la aplicación para liberar el horario.\n\n"
         f"— Barbería Cali"
     )
-    return _deliver(appointment, 'Recordatorio: tu cita en Barbería Cali', message, 'recordatorio')
+    html = _html(
+        kind='cambio', badge='Recordatorio', title='Tu cita es muy pronto',
+        greeting=f"Hola {d['cliente']},",
+        intro=f'Te recordamos que tienes una cita en las próximas {REMINDER_HOURS_BEFORE} horas:',
+        rows=_rows(d, precio=False),
+        note='Si no puedes asistir, cancélala desde la aplicación para liberar el horario.',
+        cta_label='Gestionar mi cita', cta_path='/agendar')
+    return _send(appointment.client.email, 'Recordatorio: tu cita en Barbería Cali', text, html,
+                 'recordatorio', appointment.id)
 
 
+# ---------------------------------------------------------------- barbero
+def _barber_context(appointment):
+    d = _details(appointment)
+    d['cliente_nombre'] = _full_name(appointment.client)
+    d['saludo'] = appointment.barber.first_name or appointment.barber.username
+    return d
+
+
+def send_barber_new_appointment_email(appointment) -> bool:
+    """Avisa al barbero que un cliente le agendó una cita."""
+    d = _barber_context(appointment)
+    text = (
+        f"Hola {d['saludo']},\n\n"
+        f"{d['cliente_nombre']} agendó una cita contigo:\n\n"
+        f"  Servicio: {d['servicio']}\n"
+        f"  Fecha: {d['fecha']}\n"
+        f"  Hora: {d['hora']}\n\n"
+        f"— Barbería Cali"
+    )
+    html = _html(
+        kind='ok', badge='Nueva cita', title='Tienes una nueva cita',
+        greeting=f"Hola {d['saludo']},", intro=f"{d['cliente_nombre']} agendó una cita contigo:",
+        rows=_rows(d, cliente=True, precio=False), cta_label='Ver mi agenda', cta_path='/panel-barbero')
+    return _send(appointment.barber.email, 'Nueva cita agendada en Barbería Cali', text, html,
+                 'nueva cita (barbero)', appointment.id)
+
+
+def send_barber_rescheduled_email(appointment, previous_start) -> bool:
+    """Avisa al barbero que un cliente cambió el horario de su cita."""
+    d = _barber_context(appointment)
+    antes = timezone.localtime(previous_start)
+    anterior = f"{format_date_es(antes, '%A %d de %B de %Y').capitalize()} a las {antes.strftime('%H:%M')}"
+    text = (
+        f"Hola {d['saludo']},\n\n"
+        f"{d['cliente_nombre']} reprogramó su cita contigo:\n\n"
+        f"  Servicio: {d['servicio']}\n"
+        f"  Nueva fecha: {d['fecha']}\n"
+        f"  Nueva hora: {d['hora']}\n\n"
+        f"Horario anterior: {anterior}.\n\n"
+        f"— Barbería Cali"
+    )
+    html = _html(
+        kind='cambio', badge='Cita reprogramada', title='Una cita cambió de horario',
+        greeting=f"Hola {d['saludo']},", intro=f"{d['cliente_nombre']} reprogramó su cita contigo:",
+        rows=_rows(d, cliente=True, precio=False, fecha_label='Nueva fecha', hora_label='Nueva hora'),
+        note=f'Horario anterior: {anterior}.', cta_label='Ver mi agenda', cta_path='/panel-barbero')
+    return _send(appointment.barber.email, 'Una cita fue reprogramada en Barbería Cali', text, html,
+                 'reprogramación (barbero)', appointment.id)
+
+
+def send_barber_cancellation_email(appointment) -> bool:
+    """Avisa al barbero que un cliente canceló su cita."""
+    d = _barber_context(appointment)
+    text = (
+        f"Hola {d['saludo']},\n\n"
+        f"{d['cliente_nombre']} canceló su cita. El horario quedó libre:\n\n"
+        f"  Servicio: {d['servicio']}\n"
+        f"  Fecha: {d['fecha']}\n"
+        f"  Hora: {d['hora']}\n\n"
+        f"— Barbería Cali"
+    )
+    html = _html(
+        kind='cancelada', badge='Cita cancelada', title='Un cliente canceló su cita',
+        greeting=f"Hola {d['saludo']},", intro=f"{d['cliente_nombre']} canceló su cita. El horario quedó libre:",
+        rows=_rows(d, cliente=True, precio=False), cta_label='Ver mi agenda', cta_path='/panel-barbero')
+    return _send(appointment.barber.email, 'Un cliente canceló una cita en Barbería Cali', text, html,
+                 'cancelación (barbero)', appointment.id)
+
+
+# ---------------------------------------------------------------- recordatorios periódicos
 def send_due_reminders(now=None, hours_before=REMINDER_HOURS_BEFORE) -> int:
     """
     Envía el recordatorio de las citas agendadas que empiezan dentro de las

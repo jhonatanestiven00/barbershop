@@ -5,6 +5,7 @@ from apps.accounts.serializers import (
     EmailOrPhoneTokenObtainPairSerializer,
 )
 from apps.accounts.models import User
+from apps.accounts.notifications import send_welcome_email
 from apps.accounts.permissions import IsAdmin, IsSuperUser
 
 
@@ -20,6 +21,11 @@ class RegisterView(generics.CreateAPIView):
         context = super().get_serializer_context()
         context['request'] = self.request
         return context
+
+    def perform_create(self, serializer):
+        user = serializer.save()
+        # Confirmación de registro por correo; una falla de envío no impide el registro.
+        send_welcome_email(user)
 
 
 class EmailOrPhoneLoginView(generics.GenericAPIView):
