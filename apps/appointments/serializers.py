@@ -23,6 +23,8 @@ class AppointmentSerializer(serializers.ModelSerializer):
     barber_name = serializers.CharField(source='barber.get_full_name', read_only=True)
     service_name = serializers.CharField(source='service.name', read_only=True)
     can_cancel = serializers.SerializerMethodField()
+    client_phone = serializers.SerializerMethodField()
+    client_email = serializers.SerializerMethodField()
 
     class Meta:
         model = Appointment
@@ -31,6 +33,18 @@ class AppointmentSerializer(serializers.ModelSerializer):
 
     def get_can_cancel(self, obj):
         return can_client_cancel(obj)
+
+    def _can_see_contact(self, obj):
+        # El contacto del cliente solo lo ven el administrador y el barbero de esa cita.
+        request = self.context.get('request')
+        user = getattr(request, 'user', None)
+        return bool(user and user.is_authenticated and (user.is_admin or user.pk == obj.barber_id))
+
+    def get_client_phone(self, obj):
+        return obj.client.phone if self._can_see_contact(obj) else None
+
+    def get_client_email(self, obj):
+        return obj.client.email if self._can_see_contact(obj) else None
 
     def validate(self, attrs):
         start = attrs.get('start_datetime')

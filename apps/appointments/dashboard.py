@@ -41,6 +41,16 @@ def get_dashboard_data():
         total=Count('id')
     )
 
+    # Mes en curso: citas completadas e ingreso estimado, y servicios más pedidos
+    month_start = today.replace(day=1)
+    month_completed = Appointment.objects.filter(status='completed', start_datetime__date__gte=month_start)
+    month_revenue = month_completed.aggregate(total=Sum('service__price'))['total'] or 0
+    top_services = list(
+        Appointment.objects.exclude(status__in=['cancelled_client', 'cancelled_barber'])
+        .filter(start_datetime__date__gte=month_start)
+        .values('service__name').annotate(total=Count('id')).order_by('-total')[:5]
+    )
+
     # Próximas citas del día
     upcoming = today_appointments.filter(
         status='scheduled',
@@ -65,6 +75,11 @@ def get_dashboard_data():
                 }
                 for a in upcoming
             ]
+        },
+        'month': {
+            'completed': month_completed.count(),
+            'revenue': float(month_revenue),
+            'top_services': [{'service': r['service__name'], 'total': r['total']} for r in top_services],
         },
         'general': {
             'appointments_by_status': list(general_summary),

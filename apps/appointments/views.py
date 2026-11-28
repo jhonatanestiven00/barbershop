@@ -49,10 +49,22 @@ class AppointmentViewSet(viewsets.ModelViewSet):
     def get_queryset(self):
         user = self.request.user
         if user.is_admin:
-            return Appointment.objects.select_related('client', 'barber', 'service').all()
+            qs = Appointment.objects.select_related('client', 'barber', 'service').all()
         elif user.is_barber:
-            return Appointment.objects.select_related('client', 'barber', 'service').filter(barber=user)
-        return Appointment.objects.select_related('client', 'barber', 'service').filter(client=user)
+            qs = Appointment.objects.select_related('client', 'barber', 'service').filter(barber=user)
+        else:
+            qs = Appointment.objects.select_related('client', 'barber', 'service').filter(client=user)
+        # Filtros opcionales (solo acotan lo que el usuario ya puede ver).
+        params = self.request.query_params
+        if params.get('status'):
+            qs = qs.filter(status=params['status'])
+        if params.get('barber'):
+            qs = qs.filter(barber_id=params['barber'])
+        if params.get('date_from'):
+            qs = qs.filter(start_datetime__date__gte=params['date_from'])
+        if params.get('date_to'):
+            qs = qs.filter(start_datetime__date__lte=params['date_to'])
+        return qs
 
     def get_permissions(self):
         if self.action == 'create':

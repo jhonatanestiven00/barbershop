@@ -1,4 +1,5 @@
 from rest_framework import viewsets, permissions, views, response, status
+from apps.accounts.permissions import IsAdmin
 from apps.services.models import Category, Service
 from apps.services.serializers import CategorySerializer, ServiceSerializer
 from apps.services.ai import get_service_recommendation
@@ -6,23 +7,50 @@ from drf_spectacular.utils import extend_schema, inline_serializer
 from rest_framework import serializers as drf_serializers
 
 
+def _admin_wants_inactive(request) -> bool:
+    """El administrador del negocio puede pedir también lo desactivado (?include_inactive=1)."""
+    user = request.user
+    return (
+        user.is_authenticated and user.is_admin
+        and request.query_params.get('include_inactive') in ('1', 'true', 'True')
+    )
+
+
 class CategoryViewSet(viewsets.ModelViewSet):
-    queryset = Category.objects.filter(is_active=True)
     serializer_class = CategorySerializer
+
+    def get_queryset(self):
+        queryset = Category.objects.all()
+        if not _admin_wants_inactive(self.request):
+            queryset = queryset.filter(is_active=True)
+        return queryset
 
     def get_permissions(self):
         if self.action in ['list', 'retrieve']:
             # El catálogo es público: se puede explorar sin sesión,
             # solo agendar requiere estar autenticado.
             return [permissions.AllowAny()]
-        return [permissions.IsAdminUser()]
+        # Crear, editar y quitar categorías: solo el rol «admin» del negocio.
+        return [IsAdmin()]
+
+    def destroy(self, request, *args, **kwargs):
+        category = self.get_object()
+        if category.services.exists():
+            # Tiene servicios: no se borra (se conservan sus citas), se desactiva.
+            category.is_active = False
+            category.save(update_fields=['is_active'])
+            return response.Response({'detail': 'La categoría tiene servicios y se desactivó en lugar de borrarse.', 'deactivated': True})
+        category.delete()
+        return response.Response(status=status.HTTP_204_NO_CONTENT)
 
 
 class ServiceViewSet(viewsets.ModelViewSet):
     serializer_class = ServiceSerializer
 
     def get_queryset(self):
-        queryset = Service.objects.filter(is_active=True).select_related('category')
+        queryset = Service.objects.select_related('category')
+        if not _admin_wants_inactive(self.request):
+            queryset = queryset.filter(is_active=True)
         category = self.request.query_params.get('category')
         if category:
             queryset = queryset.filter(category__id=category)
@@ -33,7 +61,18 @@ class ServiceViewSet(viewsets.ModelViewSet):
             # El catálogo es público: se puede explorar sin sesión,
             # solo agendar requiere estar autenticado.
             return [permissions.AllowAny()]
-        return [permissions.IsAdminUser()]
+        # Agregar, editar y quitar servicios: solo el rol «admin» del negocio.
+        return [IsAdmin()]
+
+    def destroy(self, request, *args, **kwargs):
+        service = self.get_object()
+        if service.appointments.exists():
+            # Tiene citas: no se borra (el historial se conserva), se desactiva.
+            service.is_active = False
+            service.save(update_fields=['is_active'])
+            return response.Response({'detail': 'El servicio tiene citas y se desactivó en lugar de borrarse.', 'deactivated': True})
+        service.delete()
+        return response.Response(status=status.HTTP_204_NO_CONTENT)
 
 
 class ServiceRecommendationView(views.APIView):
