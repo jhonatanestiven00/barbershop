@@ -26,17 +26,22 @@ services:
     depends_on:
       - db
 
+  # HU-07: envía los recordatorios de citas (24 h antes) cada hora.
+  # El comando es idempotente: cada cita se marca al enviarse, así que
+  # repetirlo no duplica correos.
+  reminders:
+    build: .
+    command: >
+      sh -c "while true; do
+               python manage.py send_appointment_reminders;
+               sleep 3600;
+             done"
+    volumes:
+      - .:/app
+    env_file:
+      - .env
+    depends_on:
+      - web
+
 volumes:
   postgres_data:
-```
-
-Abre `.dockerignore`:
-```
-venv/
-__pycache__/
-*.pyc
-*.pyo
-.env
-.git
-.pytest_cache
-db.sqlite3

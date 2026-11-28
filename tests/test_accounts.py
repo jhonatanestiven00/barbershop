@@ -1,111 +1,126 @@
 import pytest
-from django.urls import reverse
-from rest_framework.test import APIClient
+
 from apps.accounts.models import User
+from tests.conftest import PASSWORD
 
-
-@pytest.fixture
-def api_client():
-    return APIClient()
-
-
-@pytest.fixture
-def create_user():
-    def make_user(username, role='client', password='Test1234!'):
-        return User.objects.create_user(
-            username=username,
-            password=password,
-            role=role,
-            email=f'{username}@test.com'
-        )
-    return make_user
-
-
-@pytest.fixture
-def auth_client(api_client, create_user):
-    user = create_user('testclient', role='client')
-    url = reverse('login')
-    response = api_client.post(url, {'username': 'testclient', 'password': 'Test1234!'})
-    token = response.data['access']
-    api_client.credentials(HTTP_AUTHORIZATION=f'Bearer {token}')
-    return api_client, user
+REGISTER = {
+    'email': 'nuevo@test.com',
+    'first_name': 'Nuevo',
+    'phone': '3111111111',
+    'password': PASSWORD,
+    'password2': PASSWORD,
+}
 
 
 @pytest.mark.django_db
 class TestRegister:
-    def test_register_success(self, api_client):
-        url = reverse('register')
-        data = {
-            'username': 'newuser',
-            'email': 'newuser@test.com',
-            'first_name': 'New',
-            'last_name': 'User',
-            'password': 'Test1234!',
-            'password2': 'Test1234!',
-            'role': 'client'
-        }
-        response = api_client.post(url, data)
+    def test_register_without_username(self, api_client):
+        response = api_client.post('/api/accounts/register/', REGISTER, format='json')
         assert response.status_code == 201
-        assert User.objects.filter(username='newuser').exists()
+        user = User.objects.get(email='nuevo@test.com')
+        assert user.username  # generado internamente
+        assert user.role == 'client'
 
-    def test_register_passwords_dont_match(self, api_client):
-        url = reverse('register')
-        data = {
-            'username': 'newuser',
-            'email': 'newuser@test.com',
-            'password': 'Test1234!',
-            'password2': 'Different1234!',
-            'role': 'client'
-        }
-        response = api_client.post(url, data)
+    def test_passwords_must_match(self, api_client):
+        response = api_client.post(
+            '/api/accounts/register/', {**REGISTER, 'password2': 'otra'}, format='json')
         assert response.status_code == 400
 
-    def test_register_duplicate_username(self, api_client, create_user):
-        create_user('existinguser')
-        url = reverse('register')
-        data = {
-            'username': 'existinguser',
-            'email': 'other@test.com',
-            'password': 'Test1234!',
-            'password2': 'Test1234!',
-            'role': 'client'
-        }
-        response = api_client.post(url, data)
+    def test_duplicate_email(self, api_client, client_user):
+        response = api_client.post(
+            '/api/accounts/register/', {**REGISTER, 'email': client_user.email}, format='json')
         assert response.status_code == 400
+        assert 'email' in response.data
+
+    def test_duplicate_phone(self, api_client, client_user):
+        response = api_client.post(
+            '/api/accounts/register/', {**REGISTER, 'phone': client_user.phone}, format='json')
+        assert response.status_code == 400
+        assert 'phone' in response.data
+
+    def test_cannot_self_register_as_admin(self, api_client):
+        response = api_client.post(
+            '/api/accounts/register/', {**REGISTER, 'role': 'admin'}, format='json')
+        assert response.status_code == 400
+        assert not User.objects.filter(email='nuevo@test.com').exists()
 
 
 @pytest.mark.django_db
 class TestLogin:
-    def test_login_success(self, api_client, create_user):
-        create_user('loginuser')
-        url = reverse('login')
-        response = api_client.post(url, {'username': 'loginuser', 'password': 'Test1234!'})
+    def test_login_with_email(self, api_client, client_user):
+        response = api_client.post('/api/accounts/login/', {
+            'identifier': client_user.email, 'password': PASSWORD}, format='json')
         assert response.status_code == 200
-        assert 'access' in response.data
-        assert 'refresh' in response.data
+        assert 'access' in response.data and 'refresh' in response.data
 
-    def test_login_wrong_password(self, api_client, create_user):
-        create_user('loginuser')
-        url = reverse('login')
-        response = api_client.post(url, {'username': 'loginuser', 'password': 'wrong'})
-        assert response.status_code == 401
+    def test_login_with_phone(self, api_client, client_user):
+        response = api_client.post('/api/accounts/login/', {
+            'identifier': client_user.phone, 'password': PASSWORD}, format='json')
+        assert response.status_code == 200
 
-    def test_login_nonexistent_user(self, api_client):
-        url = reverse('login')
-        response = api_client.post(url, {'username': 'noexiste', 'password': 'Test1234!'})
-        assert response.status_code == 401
+    def test_email_is_case_insensitive(self, api_client, client_user):
+        response = api_client.post('/api/accounts/login/', {
+            'identifier': client_user.email.upper(), 'password': PASSWORD}, format='json')
+        assert response.status_code == 200
+
+    def test_wrong_password(self, api_client, client_user):
+        response = api_client.post('/api/accounts/login/', {
+            'identifier': client_user.email, 'password': 'incorrecta'}, format='json')
+        assert response.status_code == 400
+
+    def test_unknown_user(self, api_client, db):
+        response = api_client.post('/api/accounts/login/', {
+            'identifier': 'nadie@test.com', 'password': PASSWORD}, format='json')
+        assert response.status_code == 400
+
+    def test_inactive_user(self, api_client, client_user):
+        client_user.is_active = False
+        client_user.save()
+        response = api_client.post('/api/accounts/login/', {
+            'identifier': client_user.email, 'password': PASSWORD}, format='json')
+        assert response.status_code == 400
 
 
 @pytest.mark.django_db
-class TestProfile:
-    def test_get_profile_authenticated(self, auth_client):
-        client, user = auth_client
-        url = reverse('profile')
-        response = client.get(url)
-        assert response.status_code == 200
-        assert response.data['username'] == user.username
+class TestProfileAndUsers:
+    def test_profile_requires_auth(self, api_client):
+        assert api_client.get('/api/accounts/profile/').status_code == 401
 
-    def test_get_profile_unauthenticated(self, api_client):
-        url = reverse('profile')
-        response = api_client.get(url)
-        assert response.status_code == 401
+    def test_get_profile(self, client_api, client_user):
+        response = client_api.get('/api/accounts/profile/')
+        assert response.status_code == 200
+        assert response.data['email'] == client_user.email
+
+    def test_update_profile(self, client_api, client_user):
+        response = client_api.patch('/api/accounts/profile/', {'first_name': 'Otro'}, format='json')
+        assert response.status_code == 200
+        client_user.refresh_from_db()
+        assert client_user.first_name == 'Otro'
+
+    def test_user_list_forbidden_for_client(self, client_api):
+        assert client_api.get('/api/accounts/users/').status_code == 403
+
+    def test_user_list_allowed_for_admin(self, admin_api):
+        assert admin_api.get('/api/accounts/users/').status_code == 200
+
+    def test_barber_list_for_authenticated(self, client_api, barber_user):
+        response = client_api.get('/api/accounts/barbers/')
+        assert response.status_code == 200
+        data = response.data['results'] if isinstance(response.data, dict) else response.data
+        assert any(b['id'] == barber_user.id for b in data)
+
+
+@pytest.mark.django_db
+class TestStaleToken:
+    """Un token vencido/inválido en el navegador no debe romper login ni registro."""
+
+    def test_login_ignores_invalid_token(self, api_client, client_user):
+        api_client.credentials(HTTP_AUTHORIZATION='Bearer token.invalido.x')
+        response = api_client.post('/api/accounts/login/', {
+            'identifier': client_user.email, 'password': PASSWORD}, format='json')
+        assert response.status_code == 200
+
+    def test_register_ignores_invalid_token(self, api_client):
+        api_client.credentials(HTTP_AUTHORIZATION='Bearer token.invalido.x')
+        response = api_client.post('/api/accounts/register/', REGISTER, format='json')
+        assert response.status_code == 201

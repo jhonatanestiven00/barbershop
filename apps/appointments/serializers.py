@@ -5,15 +5,32 @@ from apps.appointments.models import Appointment
 from apps.schedules.models import Schedule
 
 
+# Un cliente puede cancelar su propia cita hasta esta cantidad de horas
+# antes de que empiece (simétrico a la anticipación mínima para agendar).
+CANCEL_MIN_HOURS = 1
+
+
+def can_client_cancel(appointment, now=None):
+    now = now or timezone.now()
+    return (
+        appointment.status == 'scheduled'
+        and appointment.start_datetime >= now + timedelta(hours=CANCEL_MIN_HOURS)
+    )
+
+
 class AppointmentSerializer(serializers.ModelSerializer):
     client_name = serializers.CharField(source='client.get_full_name', read_only=True)
     barber_name = serializers.CharField(source='barber.get_full_name', read_only=True)
     service_name = serializers.CharField(source='service.name', read_only=True)
+    can_cancel = serializers.SerializerMethodField()
 
     class Meta:
         model = Appointment
         fields = '__all__'
         read_only_fields = ['id', 'client', 'created_at', 'updated_at', 'end_datetime']
+
+    def get_can_cancel(self, obj):
+        return can_client_cancel(obj)
 
     def validate(self, attrs):
         start = attrs.get('start_datetime')

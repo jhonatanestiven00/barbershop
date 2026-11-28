@@ -35,6 +35,10 @@ class Appointment(models.Model):
         default=Status.SCHEDULED
     )
     notes = models.TextField(blank=True)
+    reminder_sent_at = models.DateTimeField(
+        null=True, blank=True,
+        help_text='Cuándo se envió el recordatorio previo a la cita (HU-07); vacío si aún no se envía.',
+    )
     created_at = models.DateTimeField(auto_now_add=True)
     updated_at = models.DateTimeField(auto_now=True)
 

@@ -5,7 +5,7 @@ BASE_DIR = Path(__file__).resolve().parent.parent
 
 env = environ.Env()
 environ.Env.read_env(BASE_DIR / '.env')
-GROQ_API_KEY = env('GROQ_API_KEY')
+GROQ_API_KEY = env('GROQ_API_KEY', default='')
 
 SECRET_KEY = env('SECRET_KEY')
 DEBUG = env.bool('DEBUG', default=False)
@@ -39,6 +39,7 @@ INSTALLED_APPS = DJANGO_APPS + THIRD_PARTY_APPS + LOCAL_APPS
 
 MIDDLEWARE = [
     'django.middleware.security.SecurityMiddleware',
+    'whitenoise.middleware.WhiteNoiseMiddleware',
     'corsheaders.middleware.CorsMiddleware',
     'django.contrib.sessions.middleware.SessionMiddleware',
     'django.middleware.common.CommonMiddleware',
@@ -85,6 +86,15 @@ USE_I18N = True
 USE_TZ = True
 
 STATIC_URL = '/static/'
+STATIC_ROOT = BASE_DIR / 'staticfiles'
+
+# Detrás de Nginx con HTTPS (producción): confiar en el encabezado del proxy,
+# marcar las cookies como seguras y aceptar el origen del sitio en el admin.
+CSRF_TRUSTED_ORIGINS = env.list('CSRF_TRUSTED_ORIGINS', default=[])
+if env.bool('USE_HTTPS', default=False):
+    SECURE_PROXY_SSL_HEADER = ('HTTP_X_FORWARDED_PROTO', 'https')
+    SESSION_COOKIE_SECURE = True
+    CSRF_COOKIE_SECURE = True
 DEFAULT_AUTO_FIELD = 'django.db.models.BigAutoField'
 
 CORS_ALLOWED_ORIGINS = env.list(
@@ -93,6 +103,40 @@ CORS_ALLOWED_ORIGINS = env.list(
         'http://localhost:5173',
         'http://127.0.0.1:5173',
     ],
+)
+
+# En desarrollo, Vite salta a otro puerto (5174, 5175...) si el 5173 está
+# ocupado; sin esto el navegador bloquea la petición por CORS y el front
+# lo muestra como un error engañoso. Solo aplica con DEBUG=True.
+if DEBUG:
+    CORS_ALLOWED_ORIGIN_REGEXES = [
+        r'^http://(localhost|127\.0\.0\.1|192\.168\.\d{1,3}\.\d{1,3}):\d+$',
+    ]
+
+# ==========================================================
+# Correo (confirmaciones/recordatorios de citas). Por defecto
+# imprime el correo en la consola en vez de enviarlo de verdad,
+# para que el proyecto funcione sin credenciales configuradas.
+# Para enviar correos reales, define EMAIL_HOST_USER y
+# EMAIL_HOST_PASSWORD en el .env (con Gmail, un "app password",
+# no la contraseña normal de la cuenta).
+# ==========================================================
+EMAIL_HOST_USER = env('EMAIL_HOST_USER', default='')
+EMAIL_HOST_PASSWORD = env('EMAIL_HOST_PASSWORD', default='')
+# Si hay credenciales en el .env, envía correos de verdad por SMTP;
+# si no, cae a la consola (se ve el correo en la terminal del server).
+_default_email_backend = (
+    'django.core.mail.backends.smtp.EmailBackend'
+    if EMAIL_HOST_USER
+    else 'django.core.mail.backends.console.EmailBackend'
+)
+EMAIL_BACKEND = env('EMAIL_BACKEND', default=_default_email_backend)
+EMAIL_HOST = env('EMAIL_HOST', default='smtp.gmail.com')
+EMAIL_PORT = env.int('EMAIL_PORT', default=587)
+EMAIL_USE_TLS = env.bool('EMAIL_USE_TLS', default=True)
+DEFAULT_FROM_EMAIL = env(
+    'DEFAULT_FROM_EMAIL',
+    default='Barbería Cali <no-reply@barberiacali.com>',
 )
 
 REST_FRAMEWORK = {

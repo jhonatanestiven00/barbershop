@@ -1,6 +1,12 @@
+from django.db import transaction
 from rest_framework import viewsets, permissions, views, response, status
+from apps.appointments.locking import lock_users
 from apps.appointments.models import Appointment
-from apps.appointments.serializers import AppointmentSerializer
+from apps.appointments.serializers import (
+    AppointmentSerializer,
+    CANCEL_MIN_HOURS,
+    can_client_cancel,
+)
 from apps.accounts.permissions import IsAdminOrBarber, IsClient, IsOwnerOrAdmin
 from apps.accounts.models import User
 from apps.services.models import Service
@@ -15,6 +21,11 @@ from apps.appointments.ai import (
     month_availability,
 )
 from apps.appointments.preferences import get_client_preferences
+from apps.appointments.notifications import (
+    send_appointment_cancellation_email,
+    send_appointment_confirmation_email,
+    send_appointment_rescheduled_email,
+)
 from drf_spectacular.utils import extend_schema_view, extend_schema, OpenApiParameter, inline_serializer
 from rest_framework import serializers as drf_serializers
 from apps.services.models import Service
@@ -49,8 +60,20 @@ class AppointmentViewSet(viewsets.ModelViewSet):
             return [IsOwnerOrAdmin()]
         return [permissions.IsAuthenticated()]
 
-    def perform_create(self, serializer):
-        serializer.save(client=self.request.user)
+    def create(self, request, *args, **kwargs):
+        # Validar y guardar dentro de una transacción que bloquea al barbero y
+        # al cliente: así dos solicitudes simultáneas por el mismo horario no
+        # pasan ambas la validación (ver apps/appointments/locking.py).
+        with transaction.atomic():
+            lock_users(request.data.get('barber'), request.user.pk)
+            serializer = self.get_serializer(data=request.data)
+            serializer.is_valid(raise_exception=True)
+            appointment = serializer.save(client=request.user)
+        # El correo se envía después de confirmar la transacción, para no
+        # mantener los bloqueos mientras se habla con el servidor de correo.
+        send_appointment_confirmation_email(appointment)
+        headers = self.get_success_headers(serializer.data)
+        return response.Response(serializer.data, status=status.HTTP_201_CREATED, headers=headers)
 
 
 class AvailabilityView(views.APIView):
@@ -86,7 +109,7 @@ class AvailabilityView(views.APIView):
         except ValueError:
             return response.Response({'error': 'Formato de fecha inválido. Use YYYY-MM-DD.'}, status=400)
 
-        slots = get_available_slots(barber, date, service)
+        slots = get_available_slots(barber, date, service, client=request.user)
 
         return response.Response({
             'barber': barber.get_full_name(),
@@ -139,7 +162,7 @@ class MonthAvailabilityView(views.APIView):
         if not (1 <= month <= 12):
             return response.Response({'error': 'month debe estar entre 1 y 12.'}, status=400)
 
-        days = month_availability(barber, service, year, month)
+        days = month_availability(barber, service, year, month, client=request.user)
         return response.Response({'days': days})
 
 
@@ -169,14 +192,108 @@ class AppointmentStatusView(views.APIView):
                 status=403
             )
 
+        previous_status = appointment.status
         appointment.status = new_status
         appointment.save()
+
+        # HU-07: si la cita estaba agendada y pasó a cancelada, se avisa al cliente.
+        if previous_status == 'scheduled' and new_status in ('cancelled_client', 'cancelled_barber'):
+            send_appointment_cancellation_email(appointment)
 
         return response.Response({
             'message': f'Estado actualizado a {new_status}',
             'appointment_id': appointment.id,
             'status': appointment.status
         })
+
+class ClientCancelAppointmentView(views.APIView):
+    """
+    El cliente cancela SU propia cita. No se borra la fila: queda como
+    'cancelled_client' para conservar el historial y que el barbero la vea.
+    """
+    permission_classes = [IsClient]
+
+    @extend_schema(summary='Cancelar mi cita (cliente)')
+    def post(self, request, pk):
+        try:
+            appointment = Appointment.objects.get(pk=pk, client=request.user)
+        except Appointment.DoesNotExist:
+            return response.Response({'error': 'Cita no encontrada.'}, status=404)
+
+        if appointment.status != 'scheduled':
+            return response.Response(
+                {'error': 'Esta cita ya no está agendada, no se puede cancelar.'},
+                status=400,
+            )
+
+        if not can_client_cancel(appointment):
+            return response.Response(
+                {'error': f'Solo puedes cancelar hasta {CANCEL_MIN_HOURS} hora antes de la cita.'},
+                status=400,
+            )
+
+        appointment.status = 'cancelled_client'
+        appointment.save(update_fields=['status', 'updated_at'])
+        send_appointment_cancellation_email(appointment)
+        return response.Response(AppointmentSerializer(appointment, context={'request': request}).data)
+
+
+class ClientRescheduleAppointmentView(views.APIView):
+    """
+    El cliente reprograma SU propia cita a otra fecha u hora, con el mismo
+    barbero y servicio (HU-04). Se aplican las mismas reglas que al agendar
+    (serializer), excluyendo la propia cita de los cruces, y la misma
+    ventana que para cancelar: hasta 1 hora antes de la cita actual.
+    """
+    permission_classes = [IsClient]
+
+    @extend_schema(
+        summary='Reprogramar mi cita (cliente)',
+        request=inline_serializer(
+            name='RescheduleRequest',
+            fields={'start_datetime': drf_serializers.DateTimeField()},
+        ),
+    )
+    def post(self, request, pk):
+        try:
+            appointment = Appointment.objects.get(pk=pk, client=request.user)
+        except Appointment.DoesNotExist:
+            return response.Response({'error': 'Cita no encontrada.'}, status=404)
+
+        if appointment.status != 'scheduled':
+            return response.Response(
+                {'error': 'Esta cita ya no está agendada, no se puede reprogramar.'},
+                status=400,
+            )
+
+        if not can_client_cancel(appointment):
+            return response.Response(
+                {'error': f'Solo puedes reprogramar hasta {CANCEL_MIN_HOURS} hora antes de la cita.'},
+                status=400,
+            )
+
+        if not request.data.get('start_datetime'):
+            return response.Response({'start_datetime': ['Indica la nueva fecha y hora.']}, status=400)
+
+        previous_start = appointment.start_datetime
+        # Mismo bloqueo que al agendar: la reprogramación vuelve a aplicar las
+        # reglas de cruce y no debe competir con otra reserva simultánea.
+        with transaction.atomic():
+            lock_users(appointment.barber_id, request.user.pk)
+            serializer = AppointmentSerializer(
+                appointment,
+                data={
+                    'barber': appointment.barber_id,
+                    'service': appointment.service_id,
+                    'start_datetime': request.data.get('start_datetime'),
+                },
+                context={'request': request},
+            )
+            serializer.is_valid(raise_exception=True)
+            appointment = serializer.save(reminder_sent_at=None)
+        send_appointment_rescheduled_email(appointment, previous_start)
+        return response.Response(AppointmentSerializer(appointment, context={'request': request}).data)
+
 
 class DashboardView(views.APIView):
     permission_classes = [IsAdmin]
@@ -252,7 +369,12 @@ class SuggestSlotsView(views.APIView):
     """
     Sugiere horarios para un barbero y servicio que el cliente ya
     eligió en el flujo de agendamiento. La disponibilidad se calcula
-    siempre de forma determinista; la IA solo redacta el mensaje.
+    siempre de forma determinista, y sobre esos horarios verificados
+    deciden dos capas de IA: un modelo de afinidad horaria aprendido del
+    historial (preference_model.py) y un modelo de lenguaje que interpreta
+    la petición y elige y ordena los horarios (llm_planner.py), sin poder
+    ofrecer uno que no exista. Si el modelo de lenguaje falla, decide el
+    modelo de afinidad.
     """
     permission_classes = [permissions.IsAuthenticated]
 
@@ -278,6 +400,14 @@ class SuggestSlotsView(views.APIView):
                 'available': drf_serializers.BooleanField(),
                 'message': drf_serializers.CharField(),
                 'tips': drf_serializers.CharField(),
+                'decided_by': drf_serializers.ChoiceField(
+                    choices=['ia', 'modelo', 'basico'],
+                    help_text='Quién eligió los horarios: el modelo de lenguaje (ia), el modelo '
+                              'de afinidad entrenado con el historial (modelo) o el muestreo '
+                              'básico por franjas (basico).'),
+                'interpreted_by': drf_serializers.ChoiceField(
+                    choices=['ia', 'reglas'], allow_null=True,
+                    help_text="Solo con when='custom': quién interpretó el texto libre."),
             }
         )}
     )

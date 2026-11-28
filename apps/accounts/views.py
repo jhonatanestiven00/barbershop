@@ -12,6 +12,9 @@ class RegisterView(generics.CreateAPIView):
     queryset = User.objects.all()
     serializer_class = RegisterSerializer
     permission_classes = [permissions.AllowAny]
+    # Sin autenticación previa: un token vencido o inválido que el navegador
+    # siga enviando no debe bloquear el registro con un 401.
+    authentication_classes = []
 
     def get_serializer_context(self):
         context = super().get_serializer_context()
@@ -22,6 +25,10 @@ class RegisterView(generics.CreateAPIView):
 class EmailOrPhoneLoginView(generics.GenericAPIView):
     serializer_class = EmailOrPhoneTokenObtainPairSerializer
     permission_classes = [permissions.AllowAny]
+    # Igual que el registro: DRF intenta autenticar el header Authorization
+    # ANTES de revisar permisos, así que un token vencido en el navegador
+    # hacía fallar el login con 401 aunque las credenciales fueran correctas.
+    authentication_classes = []
 
     def post(self, request):
         serializer = self.get_serializer(data=request.data)

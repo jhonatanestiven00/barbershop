@@ -7,3 +7,6 @@ __pycache__/
 db.sqlite3
 *.log
 .DS_Store
+.env.prod
+certbot/
+staticfiles/
