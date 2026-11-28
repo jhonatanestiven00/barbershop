@@ -1,89 +1,111 @@
-from django.utils import timezone
+from datetime import timedelta
+
 from django.db.models import Count, Sum
-from apps.appointments.models import Appointment
+from django.utils import timezone
+
 from apps.accounts.models import User
+from apps.appointments.models import Appointment
+
+CANCELLED = ['cancelled_client', 'cancelled_barber']
+FUTURE_DAYS = 7  # días hacia adelante que muestra la serie, para ver lo ya agendado
 
 
-def get_dashboard_data():
-    today = timezone.now().date()
+def _row(a):
+    return {
+        'id': a.id,
+        'client': a.client.get_full_name() or a.client.username,
+        'barber': a.barber.get_full_name() or a.barber.username,
+        'service': a.service.name,
+        'start': timezone.localtime(a.start_datetime).isoformat(),
+        'status': a.status,
+    }
 
-    # Citas de hoy
-    today_appointments = Appointment.objects.filter(
-        start_datetime__date=today
-    ).select_related('client', 'barber', 'service')
 
-    # Resumen por estado
-    status_summary = today_appointments.values('status').annotate(
-        total=Count('id')
-    )
+def get_dashboard_data(days=30):
+    now = timezone.now()
+    today = timezone.localdate()  # día en la zona horaria del negocio, no en UTC
+    days = days if days in (7, 30, 90) else 30
 
-    # Ingreso estimado del día (citas completadas)
-    daily_revenue = today_appointments.filter(
-        status='completed'
-    ).aggregate(
-        total=Sum('service__price')
-    )['total'] or 0
-
-    # Barbero más ocupado hoy
-    busiest_barber = today_appointments.values(
+    # ------------------------------------------------------------ hoy
+    today_qs = Appointment.objects.filter(start_datetime__date=today).select_related('client', 'barber', 'service')
+    today_rows = list(today_qs.order_by('start_datetime'))
+    by_status_today = today_qs.values('status').annotate(total=Count('id'))
+    daily_revenue = today_qs.filter(status='completed').aggregate(total=Sum('service__price'))['total'] or 0
+    busiest = today_qs.exclude(status__in=CANCELLED).values(
         'barber__first_name', 'barber__last_name', 'barber__username'
-    ).annotate(
-        total=Count('id')
-    ).order_by('-total').first()
+    ).annotate(total=Count('id')).order_by('-total').first()
 
-    # Citas por estado general
-    general_summary = Appointment.objects.values('status').annotate(
-        total=Count('id')
-    )
+    # ------------------------------------------------------------ totales de siempre
+    all_qs = Appointment.objects.all()
+    pending = all_qs.filter(status='scheduled', start_datetime__gte=now).count()   # aún no llega la fecha
+    overdue = all_qs.filter(status='scheduled', start_datetime__lt=now).count()    # pasó la hora y siguen agendadas
+    completed = all_qs.filter(status='completed').count()
+    cancelled = all_qs.filter(status__in=CANCELLED).count()
+    total = all_qs.count()
 
-    # Total usuarios por rol
-    users_by_role = User.objects.values('role').annotate(
-        total=Count('id')
-    )
-
-    # Mes en curso: citas completadas e ingreso estimado, y servicios más pedidos
+    # ------------------------------------------------------------ mes en curso
     month_start = today.replace(day=1)
-    month_completed = Appointment.objects.filter(status='completed', start_datetime__date__gte=month_start)
+    month_completed = all_qs.filter(status='completed', start_datetime__date__gte=month_start)
     month_revenue = month_completed.aggregate(total=Sum('service__price'))['total'] or 0
-    top_services = list(
-        Appointment.objects.exclude(status__in=['cancelled_client', 'cancelled_barber'])
-        .filter(start_datetime__date__gte=month_start)
+
+    # ------------------------------------------------------------ serie en el tiempo
+    start_day = today - timedelta(days=days - 1)
+    end_day = today + timedelta(days=FUTURE_DAYS)
+    series = {
+        start_day + timedelta(days=i): {'completed': 0, 'pending': 0, 'cancelled': 0}
+        for i in range((end_day - start_day).days + 1)
+    }
+    window = all_qs.filter(start_datetime__date__gte=start_day, start_datetime__date__lte=end_day)
+    for start, status in window.values_list('start_datetime', 'status'):
+        day = timezone.localtime(start).date()
+        if day not in series:
+            continue
+        if status == 'completed':
+            series[day]['completed'] += 1
+        elif status in CANCELLED:
+            series[day]['cancelled'] += 1
+        else:
+            series[day]['pending'] += 1
+
+    # ------------------------------------------------------------ servicios más pedidos en la ventana (sin canceladas)
+    top_services = (
+        window.exclude(status__in=CANCELLED)
         .values('service__name').annotate(total=Count('id')).order_by('-total')[:5]
     )
 
-    # Próximas citas del día
-    upcoming = today_appointments.filter(
-        status='scheduled',
-        start_datetime__gte=timezone.now()
-    ).order_by('start_datetime')[:5]
+    upcoming = [a for a in today_rows if a.status == 'scheduled' and a.start_datetime >= now][:5]
 
     return {
         'date': str(today),
+        'days': days,
         'today': {
-            'total_appointments': today_appointments.count(),
+            'total_appointments': len(today_rows),
             'revenue': float(daily_revenue),
-            'by_status': list(status_summary),
-            'busiest_barber': busiest_barber,
-            'upcoming_appointments': [
-                {
-                    'id': a.id,
-                    'client': a.client.get_full_name() or a.client.username,
-                    'barber': a.barber.get_full_name() or a.barber.username,
-                    'service': a.service.name,
-                    'start': a.start_datetime.strftime('%H:%M'),
-                    'status': a.status,
-                }
-                for a in upcoming
-            ]
+            'completed': sum(1 for a in today_rows if a.status == 'completed'),
+            'pending': sum(1 for a in today_rows if a.status == 'scheduled'),
+            'cancelled': sum(1 for a in today_rows if a.status in CANCELLED),
+            'by_status': list(by_status_today),
+            'busiest_barber': busiest,
+            'upcoming_appointments': [_row(a) for a in upcoming],
+            'appointments': [_row(a) for a in today_rows],
+        },
+        'totals': {
+            'total': total,
+            'pending': pending,
+            'overdue': overdue,
+            'completed': completed,
+            'cancelled': cancelled,
+            'cancel_rate': round(cancelled * 100 / total, 1) if total else 0,
         },
         'month': {
             'completed': month_completed.count(),
             'revenue': float(month_revenue),
             'top_services': [{'service': r['service__name'], 'total': r['total']} for r in top_services],
         },
+        'timeline': [{'date': d.isoformat(), **v} for d, v in sorted(series.items())],
         'general': {
-            'appointments_by_status': list(general_summary),
-            'users_by_role': list(users_by_role),
-            'total_appointments': Appointment.objects.count(),
-        }
+            'appointments_by_status': list(all_qs.values('status').annotate(total=Count('id'))),
+            'users_by_role': list(User.objects.values('role').annotate(total=Count('id'))),
+            'total_appointments': total,
+        },
     }

@@ -206,8 +206,38 @@ class TestAdminAppointments:
 
 # ---------------------------------------------------------------- resumen
 @pytest.mark.django_db
-def test_dashboard_has_month_and_top_services(admin_module_api, make_appointment):
-    make_appointment(status='completed', start=future_slot(days=0, hour=23))
-    data = admin_module_api.get('/api/appointments/dashboard/').data
-    assert set(data['month']) == {'completed', 'revenue', 'top_services'}
-    assert data['general']['users_by_role']
+class TestDashboard:
+    URL = '/api/appointments/dashboard/'
+
+    def test_keeps_month_and_users_by_role(self, admin_module_api, make_appointment):
+        make_appointment(status='completed', start=future_slot(days=0, hour=23))
+        data = admin_module_api.get(self.URL).data
+        assert set(data['month']) == {'completed', 'revenue', 'top_services'}
+        assert data['general']['users_by_role']
+
+    def test_totals_separate_pending_completed_and_cancelled(self, admin_module_api, make_appointment):
+        make_appointment(start=future_slot(days=3))                                  # pendiente: aún no llega la fecha
+        make_appointment(start=future_slot(days=4), status='completed')
+        make_appointment(start=future_slot(days=5), status='cancelled_client')
+        make_appointment(start=future_slot(days=6), status='cancelled_barber')
+        t = admin_module_api.get(self.URL).data['totals']
+        assert (t['total'], t['pending'], t['completed'], t['cancelled']) == (4, 1, 1, 2)
+        assert t['cancel_rate'] == 50.0
+
+    def test_timeline_covers_the_window_and_counts_future_bookings(self, admin_module_api, make_appointment):
+        appt = make_appointment(start=future_slot(days=3))
+        data = admin_module_api.get(self.URL + '?days=7').data
+        assert data['days'] == 7 and len(data['timeline']) == 7 + 7  # 7 días atrás y hoy + 7 adelante
+        day = appt.start_datetime.astimezone().date().isoformat()
+        assert [d for d in data['timeline'] if d['date'] == day][0]['pending'] == 1
+
+    def test_invalid_days_fall_back_to_30(self, admin_module_api):
+        assert admin_module_api.get(self.URL + '?days=abc').data['days'] == 30
+        assert admin_module_api.get(self.URL + '?days=5').data['days'] == 30
+
+    def test_today_list_has_local_iso_start(self, admin_module_api, make_appointment):
+        from django.utils import timezone
+        appt = make_appointment(start=future_slot(days=0, hour=23))
+        rows = admin_module_api.get(self.URL).data['today']['appointments']
+        if rows:  # future_slot(0, 23) puede caer en otro día local según la hora de ejecución
+            assert rows[0]['start'].startswith(timezone.localtime(appt.start_datetime).date().isoformat())

@@ -318,7 +318,11 @@ class DashboardView(views.APIView):
 
     @extend_schema(summary='Dashboard administrativo')
     def get(self, request):
-        data = get_dashboard_data()
+        try:
+            days = int(request.query_params.get('days', 30))
+        except ValueError:
+            days = 30
+        data = get_dashboard_data(days)
         return response.Response(data)
 
 
