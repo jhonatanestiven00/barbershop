@@ -3,13 +3,22 @@ import re
 from rest_framework import serializers
 from rest_framework.validators import UniqueValidator
 from django.contrib.auth.password_validation import validate_password
+from django.core.exceptions import ValidationError as DjangoValidationError
 from django.db.models import Q
 from rest_framework_simplejwt.tokens import RefreshToken
 from apps.accounts.models import User
 
 
+def check_password_policy(password, user=None):
+    """Aplica la política de contraseñas de settings.py; con `user` también rechaza claves parecidas a sus datos."""
+    try:
+        validate_password(password, user)
+    except DjangoValidationError as exc:
+        raise serializers.ValidationError({'password': list(exc.messages)})
+
+
 class RegisterSerializer(serializers.ModelSerializer):
-    password = serializers.CharField(write_only=True, validators=[validate_password])
+    password = serializers.CharField(write_only=True)
     password2 = serializers.CharField(write_only=True)
     first_name = serializers.CharField(required=True, allow_blank=False)
     last_name = serializers.CharField(required=False, allow_blank=True, default='')
@@ -34,6 +43,9 @@ class RegisterSerializer(serializers.ModelSerializer):
     def validate(self, attrs):
         if attrs['password'] != attrs['password2']:
             raise serializers.ValidationError({'password': 'Las contraseñas no coinciden.'})
+        check_password_policy(attrs['password'], User(
+            email=attrs.get('email', ''), first_name=attrs.get('first_name', ''), last_name=attrs.get('last_name', ''),
+            username=attrs.get('email', '').split('@')[0]))
 
         # Solo un superusuario puede crear barberos, admins o superusuarios;
         # el registro público siempre crea clientes.

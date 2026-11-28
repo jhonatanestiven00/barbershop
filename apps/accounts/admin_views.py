@@ -7,12 +7,11 @@ sitio de administración de Django. No se borran cuentas (se conserva el histori
 citas): se desactivan.
 """
 
-from django.contrib.auth.password_validation import validate_password
 from rest_framework import filters, serializers, viewsets
 
 from apps.accounts.models import User
 from apps.accounts.permissions import IsAdmin
-from apps.accounts.serializers import RegisterSerializer
+from apps.accounts.serializers import RegisterSerializer, check_password_policy
 
 MANAGED_ROLES = [User.Role.BARBER, User.Role.CLIENT]
 
@@ -49,11 +48,12 @@ class ManagedUserSerializer(serializers.ModelSerializer):
             raise serializers.ValidationError('Este teléfono ya está registrado.')
         return value
 
-    def validate_password(self, value):
-        validate_password(value)
-        return value
-
     def validate(self, attrs):
+        if attrs.get('password'):
+            source = self.instance or User(
+                email=attrs.get('email', ''), first_name=attrs.get('first_name', ''),
+                last_name=attrs.get('last_name', ''), username=attrs.get('email', '').split('@')[0])
+            check_password_policy(attrs['password'], source)
         if not self.instance:
             if not attrs.get('password'):
                 raise serializers.ValidationError({'password': 'Define una contraseña inicial.'})

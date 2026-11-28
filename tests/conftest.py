@@ -9,7 +9,7 @@ from apps.appointments.models import Appointment
 from apps.schedules.models import Schedule
 from apps.services.models import Category, Service
 
-PASSWORD = 'Test1234!'
+PASSWORD = 'Barberia#2026'
 
 
 def future_slot(days=3, hour=10, minute=0):

@@ -155,3 +155,27 @@ class TestRegistrationRoleAndWelcomeEmail:
         response = api_client.post('/api/accounts/register/', self.DATA, format='json')
         assert response.status_code == 201
         assert User.objects.filter(email='nuevo@test.com').exists()
+
+
+@pytest.mark.django_db
+class TestPasswordPolicy:
+    """Longitud mínima de 10 y rechazo de claves comunes, numéricas o parecidas a los datos de la persona."""
+
+    @pytest.mark.parametrize('weak', ['1234', 'Abc123!x', 'password123', '12345678901234'])
+    def test_register_rejects_weak_passwords(self, api_client, weak):
+        r = api_client.post('/api/accounts/register/', {**REGISTER, 'password': weak, 'password2': weak}, format='json')
+        assert r.status_code == 400 and r.data['password']
+        assert not User.objects.filter(email=REGISTER['email']).exists()
+
+    def test_register_rejects_a_password_similar_to_the_email(self, api_client):
+        data = {**REGISTER, 'email': 'juan.perez@test.com', 'password': 'juan.perez123', 'password2': 'juan.perez123'}
+        r = api_client.post('/api/accounts/register/', data, format='json')
+        assert r.status_code == 400 and r.data['password']
+
+    def test_register_accepts_a_strong_password(self, api_client):
+        r = api_client.post('/api/accounts/register/', {**REGISTER, 'password': 'Clave-Segura-77', 'password2': 'Clave-Segura-77'}, format='json')
+        assert r.status_code == 201, r.data
+
+    def test_short_password_message_states_the_minimum(self, api_client):
+        r = api_client.post('/api/accounts/register/', {**REGISTER, 'password': 'Corta1!', 'password2': 'Corta1!'}, format='json')
+        assert '10' in ' '.join(r.data['password'])

@@ -121,10 +121,10 @@ class TestManagedUsers:
         assert r.status_code == 400 and 'teléfono' in str(r.data['phone']).lower()
 
     def test_edit_phone_reset_password_and_role_is_fixed(self, admin_module_api, barber_user):
-        r = admin_module_api.patch(f'{self.URL}{barber_user.id}/', {'phone': '3109998877', 'password': 'Otra2026!'}, format='json')
+        r = admin_module_api.patch(f'{self.URL}{barber_user.id}/', {'phone': '3109998877', 'password': 'OtraClave2026!'}, format='json')
         assert r.status_code == 200
         barber_user.refresh_from_db()
-        assert barber_user.phone == '3109998877' and barber_user.check_password('Otra2026!')
+        assert barber_user.phone == '3109998877' and barber_user.check_password('OtraClave2026!')
         r = admin_module_api.patch(f'{self.URL}{barber_user.id}/', {'role': 'client'}, format='json')
         assert r.status_code == 400
 
@@ -241,3 +241,20 @@ class TestDashboard:
         rows = admin_module_api.get(self.URL).data['today']['appointments']
         if rows:  # future_slot(0, 23) puede caer en otro día local según la hora de ejecución
             assert rows[0]['start'].startswith(timezone.localtime(appt.start_datetime).date().isoformat())
+
+
+@pytest.mark.django_db
+class TestAdminPasswordPolicy:
+    URL = '/api/accounts/manage/users/'
+
+    def test_weak_initial_password_is_rejected(self, admin_module_api):
+        for weak in ('1234', 'password123'):
+            r = admin_module_api.post(self.URL, {**TestManagedUsers.NEW, 'password': weak}, format='json')
+            assert r.status_code == 400 and r.data['password']
+        assert not User.objects.filter(email=TestManagedUsers.NEW['email']).exists()
+
+    def test_weak_reset_password_is_rejected_and_the_old_one_stays(self, admin_module_api, barber_user):
+        r = admin_module_api.patch(f'{self.URL}{barber_user.id}/', {'password': '12345'}, format='json')
+        assert r.status_code == 400
+        barber_user.refresh_from_db()
+        assert barber_user.check_password(PASSWORD)

@@ -73,11 +73,18 @@ DATABASES = {
     'default': env.db('DATABASE_URL')
 }
 
+# Política de contraseñas (registro y creación de cuentas desde el módulo de administración).
+# Longitud mínima de 10 caracteres (NIST SP 800-63B pide al menos 8; OWASP ASVS 4.0, 12) y
+# rechazo de claves comunes, solo numéricas o parecidas a los datos de la persona.
+PASSWORD_MIN_LENGTH = 10
 AUTH_PASSWORD_VALIDATORS = [
     {
         'NAME': 'django.contrib.auth.password_validation.MinimumLengthValidator',
-        'OPTIONS': {'min_length': 4},
+        'OPTIONS': {'min_length': PASSWORD_MIN_LENGTH},
     },
+    {'NAME': 'django.contrib.auth.password_validation.CommonPasswordValidator'},
+    {'NAME': 'django.contrib.auth.password_validation.NumericPasswordValidator'},
+    {'NAME': 'django.contrib.auth.password_validation.UserAttributeSimilarityValidator'},
 ]
 
 LANGUAGE_CODE = 'es-co'
